@@ -2,6 +2,23 @@
 
 Golok Technology · Odoo 20 Community · OPL-1 · patelyash.gokul@gmail.com
 
+## Quick start
+
+Keep sales and purchase journals distinguishable when branches issue documents in parallel. Policies assign the internal accounting move number. Enter the supplier's own bill number in the usual **Bill Reference** field. It remains separate.
+
+1. Place `gt_invoice_sequence_policy` on the server addons path, restart Odoo 20 Community, update the Apps list, clear the Apps filter and install Invoice Sequence Policy by Journal. It requires Invoicing (`account`).
+2. As an accounting manager open Invoicing → Configuration → Invoice Sequence Policies. The Invoice Sequence Policy tab on the journal also lists its rules.
+3. Choose the document company, journal and category. Configure customer invoices, customer credit notes, vendor bills and vendor credit notes separately.
+4. Enter the effective date, branch, document prefix, reset method, padding and start number.
+5. Click **Validate**. Compare the estimate at the start date with the last retained reference.
+6. Click **Activate** after resolving conflicts. Repeat for each company and journal.
+7. As an invoicing user, create a draft in that journal.
+8. Check Sequence Preview for the policy, branch, period and estimate.
+9. Post through the usual invoice or bill action.
+10. Check the final reference at the top of the posted document.
+
+For a March close and four digits starting at 1, Ahmedabad Sales can issue AHM/INV/26-27/0001 on 31 March 2027 and AHM/INV/27-28/0001 on 1 April. Surat Sales can issue SRT/INV/27-28/0001 independently. Give Ahmedabad credits a separate prefix such as CN. Continuous numbering omits the period and continues across year ends.
+
 ## Using a policy
 
 In Invoicing → Configuration → Invoice Sequence Policies, create a draft for one company, journal and document category. Use a sales journal for customer documents and a purchase journal for vendor documents. The branch code is a label for that journal's series. Select the exact company of the accounting move, including for a branch. Parent journals shared across companies are excluded.
@@ -35,16 +52,27 @@ For a conflict, check existing names including cancelled moves, the journal cate
 
 The standard move name remains authoritative. The add-on passes a checked format to the native locked increment and records the applied policy on the move. Concurrent transactions may require Odoo's normal request retry. Custom integrations that manage their own database cursors must retry the entire transaction after a serialization failure. Never reuse an estimate as a manual reference.
 
-## Tests
+## Troubleshooting
 
-From the project root, run the following with a fresh disposable database created by the local test harness. The first command installs the module. The second includes native regression tests on installed modules.
+| Symptom | What to check |
+| --- | --- |
+| Missing preview | Match the selected company, journal, category and accounting date to the effective dates and policy state. Look for archived coverage. |
+| Shared series | Compare branch, prefix and period across journals. Change the unused draft or choose a new series at a period boundary. Preserve existing invoices. |
+| Unexpected year | Check the accounting date and company year end. A March close puts January through March in the year that began last April. |
+| Different final number | Another posting can advance the series. Also check the final accounting date. |
+| Cannot continue | Compare width, separators, category and retained numbers with the native format. Use 1 for automatic continuation. Investigate conflicting history before activation. |
+| Unexpected credit series | Check the journal's dedicated credit note sequence and the separate refund policy. |
+| Older period blocked | Review native lock dates with your accountant. Use a permitted date with policy coverage. |
+| Cannot edit | Only managers edit drafts. Return an unused policy to draft or retire a used policy and configure its successor. |
+| Localization rejected | Ask your implementer to review local numbering rules and journal overrides in staging. Leave incompatible journals unmanaged. |
+| Another numbering extension | Inventory installed modules that change sequence allocation. Test together on a copy before activation. Keep other extensions installed until the implementer reviews dependencies. |
 
-```powershell
-.venv/Scripts/python .test/gt159/db.py
-$db = Get-Content .test/gt159/db.txt
-$odoo = @("odoo-20.0/odoo-bin", "-c", "odoo-20.0/odoo.conf", "-d", $db, "--max-cron-threads=0", "--stop-after-init", "--http-interface=127.0.0.1", "--http-port=25180")
-.venv/Scripts/python @odoo -i gt_invoice_sequence_policy
-.venv/Scripts/python @odoo "--test-tags=/gt_invoice_sequence_policy:TestSecurity,/gt_invoice_sequence_policy:TestPreview,/gt_invoice_sequence_policy:TestPolicy,/gt_invoice_sequence_policy:TestPeriods,/gt_invoice_sequence_policy:TestConflicts,/account:TestSequenceMixin.test_journal_sequence,/account:TestSequenceMixin.test_sequence_staggered_year,/account:TestSequenceMixin.test_sequence_draft_change_date,/gt_invoice_sequence_policy:TestManaged,/account:TestAccountMoveDateAlgorithm.test_out_invoice_date_with_lock_date,/account:TestSequenceMixin.test_journal_sequence_multiple_type,/account:TestSequenceMixin.test_sequence_change_date"
-```
+## Upgrade and removal
 
-The optional harness and evidence live outside the add-on in the development project's .test/gt159 and .test/gt159p2 directories. For a standalone checkout supply your own new database and adjust paths.
+Back up the database and filestore. Test the upgrade on a copy first. Replace the module, restart, upgrade it in Apps and compare active and retired periods, existing references and a new draft against your records. Verify a sample posting before reopening access.
+
+Uninstalling removes policy configuration, audit history, move links and enforcement. Existing accounting names remain. Native numbering resumes and may interpret the series differently. Stop posting, retain an export of settings and history, and test the next invoice and refund in each journal on a copy before switching. Reinstallation starts without policies. Recreate and validate coverage against retained names before resuming managed posting. Restore the backup if audit links must be preserved.
+
+## Support
+
+Email patelyash.gokul@gmail.com with your Odoo build, module version, localization, category, reset method, fiscal year end, anonymized sample format, steps and exact sanitized error. Keep credentials, databases and private accounting information out of support emails.
