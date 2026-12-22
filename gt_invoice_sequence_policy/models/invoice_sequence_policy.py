@@ -10,10 +10,31 @@ DOCUMENTS = [
     ("in_invoice", "Vendor Bill"), ("in_refund", "Vendor Credit Note"),
 ]
 STATUS = [
-    ("ready", "Ready for Phase 2 integration"), ("warning", "Warning"),
+    ("ready", "Ready"), ("warning", "Warning"),
     ("conflict", "Conflict"), ("incomplete", "Incomplete configuration"),
     ("unsupported", "Unsupported configuration"),
 ]
+
+
+class SequenceFence(models.Model):
+    """Conflict keys only. No numbers or accounting data, no user access."""
+    _name = "gt.sequence.fence"
+    _description = "Sequence Transaction Serialization"
+    _log_access = False
+
+    key = fields.Char(required=True)
+    _key_unique = models.Constraint("UNIQUE(key)", "Duplicate transaction key.")
+
+    @api.model
+    def _touch(self, keys):
+        # A waiting advisory lock alone cannot refresh a REPEATABLE READ snapshot.
+        # A concurrent version change forces a fresh transaction via Odoo retrying.
+        if keys:
+            self.env.cr.execute("""
+                INSERT INTO gt_sequence_fence (key)
+                SELECT DISTINCT k FROM unnest(%s::text[]) AS k ORDER BY k
+                ON CONFLICT (key) DO UPDATE SET key = excluded.key
+            """, (list(keys),))
 
 
 class InvoiceSequencePolicy(models.Model):
@@ -21,6 +42,8 @@ class InvoiceSequencePolicy(models.Model):
     _description = "Invoice Sequence Policy"
     _check_company_auto = True
 
+    audit = fields.Text(readonly=True, copy=False)
+    activated = fields.Boolean(readonly=True, copy=False)
     name = fields.Char(required=True)
     company_id = fields.Many2one("res.company", required=True, default=lambda self: self.env.company)
     journal_id = fields.Many2one("account.journal", required=True, check_company=True,
@@ -52,14 +75,14 @@ class InvoiceSequencePolicy(models.Model):
         for vals in vals_list:
             if vals.get("state", "draft") != "draft" or not vals.get("active", True):
                 raise ValidationError(_("Create a draft policy first."))
-            vals.update(state="draft", active=True)
+            vals.update(state="draft", active=True, activated=False, audit=False)
         records = super().create(vals_list)
         records._check_configuration()
         return records
 
     def write(self, vals):
         self._manager()
-        if {"state", "active"} & vals.keys() or any(p.state != "draft" for p in self):
+        if {"state", "active", "activated", "audit"} & vals.keys() or any(p.state != "draft" for p in self):
             raise ValidationError(_("Only drafts can be edited. Use the policy actions to change state."))
         result = super().write(vals)
         self._check_configuration()
@@ -71,7 +94,12 @@ class InvoiceSequencePolicy(models.Model):
             raise ValidationError(_("This policy cannot change state."))
         if target != "archived":
             self._check_configuration()
-        super().write({"state": target, "active": target != "archived"})
+        for p in self:
+            values = dict(state=target, active=target != "archived",
+                          audit=f"{p.audit or ''}{fields.Datetime.now()} UTC / {self.env.uid} / {target}\n")
+            if target in ("active", "draft"):
+                values["activated"] = target == "active"
+            super(InvoiceSequencePolicy, p).write(values)
         return True
 
     def action_validate(self):
@@ -82,11 +110,75 @@ class InvoiceSequencePolicy(models.Model):
                 raise ValidationError(message)
         return self._transition(("draft",), "validated")
 
+    def _serialize(self):
+        self._manager()
+        self.env["gt.sequence.fence"]._touch({
+            key for p in self for key in (
+                f"j/{p.journal_id.id}/{p.move_type}",
+                f"n/{p.company_id.id}/{p.branch_code or ''}/{p.prefix}",
+            )
+        })
+
+    def action_activate(self):
+        self._serialize()
+        self.env["account.move"].flush_model(["name", "sequence_prefix", "sequence_number", "date"])
+        for p in self:
+            self.env["gt.sequence.fence"]._touch([f"config/{p.company_id.id}"])
+            p._check_configuration()
+            _, _, first, last, _ = p._format(p.date_from, p.start_number)
+            end = p._format(p.date_to, 1)[3] if p.date_to else date.max
+            # Review occupied periods only, including the whole first and last periods.
+            self.env.cr.execute("""
+                SELECT min(date) FROM account_move
+                 WHERE company_id = %s AND date BETWEEN %s AND %s AND name NOT IN ('','/')
+                   AND ((journal_id = %s AND (move_type IN ('out_refund','in_refund')) = %s)
+                        OR name ~ %s)
+                 GROUP BY sequence_prefix
+            """, (p.company_id.id, first, end, p.journal_id.id, p.move_type.endswith("_refund"),
+                  "^" + "/".join(filter(None, (p.branch_code, p.prefix))) + "/"))
+            for day in {p.date_from, *(row[0] for row in self.env.cr.fetchall())}:
+                status, message, *_ = p._review(day)
+                if status not in ("ready", "warning"):
+                    raise ValidationError(message)
+        return self._transition(("validated",), "active")
+
     def action_draft(self):
-        return self._transition(("validated",), "draft")
+        self._serialize()
+        for p in self.filtered("activated"):
+            if self.env["account.move"].sudo().search_count([("gt_applied_id", "=", p.id)], limit=1):
+                raise ValidationError(_("A used policy must be retired. Create a successor."))
+        return self._transition(("validated", "active"), "draft")
 
     def action_archive(self):
-        return self._transition(("draft", "validated"), "archived")
+        self._serialize()
+        for p in self.filtered("activated"):
+            end = p.date_to or fields.Date.today()
+            if end < p.date_from or self.env["account.move"].sudo().search_count([
+                ("gt_applied_id", "=", p.id), ("date", ">", end)], limit=1):
+                raise ValidationError(_("Retirement would exclude managed dates. Check the end date."))
+            super(InvoiceSequencePolicy, p).write({"date_to": end})
+        return self._transition(("draft", "validated", "active"), "archived")
+
+    @api.ondelete(at_uninstall=False)
+    def _retain_policy(self):
+        raise AccessError(_("Archive policies to retain their history."))
+
+    @api.model
+    def _resolve(self, move):
+        if move.move_type not in dict(DOCUMENTS) or not move.date or not move.journal_id:
+            return self.browse()
+        scope = [("company_id", "=", move.company_id.id), ("journal_id", "=", move.journal_id.id),
+                 ("move_type", "=", move.move_type), ("activated", "=", True),
+                 ("date_from", "<=", move.date)]
+        policies = self.sudo().with_context(active_test=False)
+        found = policies.search(scope + ["|", ("date_to", "=", False), ("date_to", ">=", move.date)], limit=2)
+        if len(found) > 1 or (found and found.state not in ("active", "archived")):
+            raise ValidationError(_("Resolve conflicting or invalid numbering policies before posting."))
+        if not found and policies.search_count(scope, limit=1):
+            raise ValidationError(_("No valid policy covers this accounting date. Activate a successor."))
+        if found and move.company_id not in self.env.companies and not self.env.su:
+            raise AccessError(_("Select the accounting company first."))
+        return found
 
     def action_unarchive(self):
         self._manager()
@@ -113,7 +205,7 @@ class InvoiceSequencePolicy(models.Model):
                     (not self.branch_code or re.fullmatch("[A-Z]{1,12}", self.branch_code)))
 
     def _overlap(self):
-        domain = [("company_id", "=", self.company_id.id), ("active", "=", True),
+        domain = [("company_id", "=", self.company_id.id), "|", ("active", "=", True), ("activated", "=", True),
                   ("id", "!=", self._origin.id or 0), ("date_from", "<=", self.date_to or date.max),
                   "|", ("date_to", "=", False), ("date_to", ">=", self.date_from)]
         same_scope = [("journal_id", "=", self.journal_id.id), ("move_type", "=", self.move_type)]
@@ -122,7 +214,7 @@ class InvoiceSequencePolicy(models.Model):
             resets = ["year", "fiscal"]
         namespace = [("branch_code", "=", self.branch_code or False), ("prefix", "=", self.prefix),
                      ("reset", "in", resets)]
-        return any(self.search(domain + conditions, limit=1) for conditions in (same_scope, namespace))
+        return any(self.with_context(active_test=False).search(domain + conditions, limit=1) for conditions in (same_scope, namespace))
 
     def _format(self, day, number):
         self.ensure_one()
@@ -130,6 +222,12 @@ class InvoiceSequencePolicy(models.Model):
             raise ValidationError(_("Use uppercase letters for codes and padding from 1 to 9."))
         journal = self.journal_id
         company = self.company_id
+        for method in ("_get_starting_sequence", "_get_last_sequence_domain", "_get_next_sequence_format",
+                       "_set_next_sequence", "_locked_increment", "_compute_name"):
+            if any(method in cls.__dict__ and cls.__module__.startswith("odoo.addons.")
+                   and cls.__module__.split(".")[2] not in ("account", "gt_invoice_sequence_policy")
+                   for cls in type(self.env["account.move"]).__mro__):
+                raise ValidationError(_("An installed numbering override requires compatibility review."))
         expected = "sale" if self.move_type.startswith("out_") else "purchase"
         if journal.company_id != company or journal.type != expected or not journal.active:
             raise ValidationError(_("Select an active journal of the correct type in the same company."))
@@ -206,11 +304,11 @@ class InvoiceSequencePolicy(models.Model):
                 ], limit=1)
                 if not visible:
                     return "conflict", _("Ask an accounting manager to review restricted numbering history."), period, False
-                if self.start_number != 1 and self.start_number != high + 1:
+                if not self.activated and self.start_number != 1 and self.start_number != high + 1:
                     return "conflict", _("Use 1 for automatic continuation of the existing series."), period, False
                 name = self._format(day, high + 1)[-1]
                 return "warning", _("Existing series found. The estimate continues its highest retained number."), period, name
-            return "ready", _("Unused series. Posting still uses standard Odoo numbering."), period, name
+            return "ready", _("Unused series. Only activated policies control posting."), period, name
         except ValidationError as exc:
             return "unsupported", str(exc), False, False
 
