@@ -189,7 +189,9 @@ class TestManaged(PolicyCase):
         self.activate()
         self.activate(journal_id=j.id, company_id=c.id)
         first = self.invoice(post=True)
-        second = first.with_company(c).copy({"company_id": c.id, "journal_id": j.id,
+        second = self.env["account.move"].with_company(c).create({
+                                             "partner_id": self.partner_a.id, "move_type": "out_invoice",
+                                             "company_id": c.id, "journal_id": j.id,
                                              "invoice_date": self.day, "date": self.day,
                                              "invoice_line_ids": [self._prepare_invoice_line(name="Service", price_unit=50,
                                                  account_id=other["default_account_revenue"])]})
@@ -259,3 +261,4 @@ class TestManaged(PolicyCase):
         entry.action_post()
         self.assertTrue(entry.name.startswith(journal.code))
         self.assertFalse(entry.gt_applied_id)
+
