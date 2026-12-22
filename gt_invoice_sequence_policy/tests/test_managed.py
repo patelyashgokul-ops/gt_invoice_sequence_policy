@@ -1,5 +1,7 @@
 from datetime import date, timedelta
 
+from unittest.mock import patch
+
 from odoo import fields
 from odoo.exceptions import AccessError, UserError
 from odoo.tests import tagged
@@ -147,7 +149,9 @@ class TestManaged(PolicyCase):
         self.assertIn(m.name, (False, "/"))
         self.assertFalse(m.gt_applied_id)
         m.write({"invoice_date": fields.Date.today(), "date": fields.Date.today()})
-        m._post()
+        with patch.object(type(self.env["ir.cron"]), "_commit_progress", return_value=60):
+            self.env["account.move"]._autopost_draft_entries()
+        self.assertEqual(m.state, "posted")
         self.assertEqual(m.name, f"AHM/INV/{m.date.year}/0001")
 
     def test_payment(self):
@@ -190,11 +194,11 @@ class TestManaged(PolicyCase):
         self.activate(journal_id=j.id, company_id=c.id)
         first = self.invoice(post=True)
         second = self.env["account.move"].with_company(c).create({
-                                             "partner_id": self.partner_a.id, "move_type": "out_invoice",
-                                             "company_id": c.id, "journal_id": j.id,
-                                             "invoice_date": self.day, "date": self.day,
-                                             "invoice_line_ids": [self._prepare_invoice_line(name="Service", price_unit=50,
-                                                 account_id=other["default_account_revenue"])]})
+            "partner_id": self.partner_a.id, "move_type": "out_invoice",
+            "company_id": c.id, "journal_id": j.id,
+            "invoice_date": self.day, "date": self.day,
+            "invoice_line_ids": [self._prepare_invoice_line(name="Service", price_unit=50,
+                account_id=other["default_account_revenue"])]})
         second.action_post()
         self.assertEqual(first.name, "AHM/INV/2026/0001")
         self.assertEqual(second.name, first.name)
@@ -261,4 +265,30 @@ class TestManaged(PolicyCase):
         entry.action_post()
         self.assertTrue(entry.name.startswith(journal.code))
         self.assertFalse(entry.gt_applied_id)
+
+    def test_history_guard(self):
+        old = self.invoice(name="AHM/INV/2026/0009", post=True)
+        self.activate()
+        old.button_draft()
+        with self.assertRaises(UserError):
+            old.write({"name": "/"})
+        old.action_post()
+        self.assertEqual(old.name, "AHM/INV/2026/0009")
+        self.assertEqual(self.invoice(post=True).name, "AHM/INV/2026/0010")
+
+    def test_mixed_bulk(self):
+        self.activate()
+        self.activate(journal_id=self.other_sale.id, branch_code="SRT")
+        a, b = self.invoice(), self.invoice(journal_id=self.other_sale)
+        (b | a).action_post()
+        self.assertEqual([a.name, b.name], ["AHM/INV/2026/0001", "SRT/INV/2026/0001"])
+
+    def test_native_collision(self):
+        self.activate(branch_code=False, prefix="OTHS")
+        other = self.invoice(journal_id=self.other_sale)
+        with self.assertRaisesRegex(UserError, "protected"):
+            other.action_post()
+        self.assertEqual(other.state, "draft")
+        self.assertFalse(other.gt_applied_id)
+
 

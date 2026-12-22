@@ -76,7 +76,8 @@ class AccountMove(models.Model):
         })
 
     def _sequence_matches_date(self):
-        if self.company_id and self.company_id != self.env.company and self.move_type in dict(DOCUMENTS):
+        if (self.company_id and self.company_id != self.env.company and self.move_type in dict(DOCUMENTS)
+                and self.env["gt.invoice.sequence.policy"]._resolve(self)):
             return super(AccountMove, self.with_company(self.company_id))._sequence_matches_date()
         return super()._sequence_matches_date()
 
@@ -183,9 +184,23 @@ class AccountMove(models.Model):
         posting = vals.get("state") == "posted"
         if posting:
             self._gt_lock_streams()
+            # Acquire namespace keys in stable order before a mixed-journal batch.
+            if len(self) > 1:
+                policies = [self.env["gt.invoice.sequence.policy"]._resolve(m) for m in self]
+                self.env["gt.sequence.fence"]._touch({
+                    f"n/{p.company_id.id}/{p.branch_code or ''}/{p.prefix}" for p in policies if p
+                })
+        if {"sequence_prefix", "sequence_number"} & vals.keys():
+            for move in self:
+                if move.gt_applied_id or move._gt_reserved(move.name):
+                    raise ValidationError(_("The sequence is derived from the accounting reference."))
+        if "invoice_date" in vals:
+            for move in self.filtered("gt_applied_id"):
+                if fields.Date.to_date(vals["invoice_date"]) != move.invoice_date:
+                    raise ValidationError(_("Preserve the invoice date of a managed reference."))
         retained = set()
         for move in self if identity or posting else ():
-            if identity and not posting and move.name and move.name != "/" and move._gt_reserved(move.name):
+            if identity and not posting and not move.gt_applied_id and move.name and move.name != "/" and move._gt_reserved(move.name):
                 if any(move._fields[k].convert_to_write(move[k], move) != vals[k] for k in identity):
                     raise ValidationError(_("Preserve existing references in managed series."))
             if move.gt_applied_id:

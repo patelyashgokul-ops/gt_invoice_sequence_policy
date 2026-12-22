@@ -161,9 +161,10 @@ class InvoiceSequencePolicy(models.Model):
     def action_archive(self):
         self._serialize()
         for p in self.filtered("activated"):
-            end = p.date_to or fields.Date.today()
-            if end < p.date_from or self.env["account.move"].sudo().search_count([
-                ("gt_applied_id", "=", p.id), ("date", ">", end)], limit=1):
+            last = self.env["account.move"].sudo().search(
+                [("gt_applied_id", "=", p.id)], order="date desc", limit=1)
+            end = p.date_to or max(fields.Date.today(), last.date or date.min)
+            if end < p.date_from or (last and last.date > end):
                 raise ValidationError(_("Retirement would exclude managed dates. Check the end date."))
             super(InvoiceSequencePolicy, p).write({"date_to": end})
         return self._transition(("draft", "validated", "active"), "archived")
@@ -232,7 +233,8 @@ class InvoiceSequencePolicy(models.Model):
             end = self._format(self.date_to, 1)[3] if self.date_to else date.max
             return policies.search_count(namespace + [
                 ("company_id", "=", self.company_id.id), ("activated", "=", True),
-                ("journal_id", "!=", self.journal_id.id), ("date_from", "<=", end),
+                "|", ("journal_id", "!=", self.journal_id.id), ("move_type", "!=", self.move_type),
+                ("date_from", "<=", end),
                 "|", ("date_to", "=", False), ("date_to", ">=", start),
             ], limit=1) or policies.search_count(domain + namespace, limit=1)
         return policies.search_count(domain + namespace, limit=1)
@@ -288,6 +290,24 @@ class InvoiceSequencePolicy(models.Model):
         self.check_access("read")
         if self.company_id not in self.env.companies:
             raise AccessError(_("Select the accounting company first."))
+        # Activation reviewed every occupied period. Thereafter the move guards
+        # preserve retained names. Read the indexed tail, including cancellations,
+        # and check it against the native lookup again at allocation.
+        if self.activated:
+            self.env.cr.execute("""
+                SELECT sequence_number, journal_id, move_type, date, name
+                  FROM account_move
+                 WHERE company_id = %s AND sequence_prefix = %s AND name NOT IN ('', '/')
+                 ORDER BY sequence_number DESC LIMIT 2
+            """, (self.company_id.id, stem))
+            rows = self.env.cr.fetchall()
+            if not rows:
+                return None, False
+            number, journal, kind, day, name = rows[0]
+            invalid = (not number or number < 1 or journal != self.journal_id.id or kind != self.move_type
+                       or not first <= day <= last or name != stem + str(number).zfill(self.padding)
+                       or (len(rows) > 1 and rows[1][0] == number))
+            return number, invalid
         # Use persisted history only. Flushing pending move computations can assign names.
         self.env.cr.execute("""
             SELECT max(sequence_number), count(*) <> count(DISTINCT name) OR
