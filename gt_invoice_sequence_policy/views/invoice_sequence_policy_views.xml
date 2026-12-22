@@ -23,9 +23,10 @@
             <form delete="0" duplicate="0">
                 <header>
                     <button name="action_validate" string="Validate" type="object" class="btn-primary" invisible="state != 'draft'" groups="account.group_account_manager"/>
-                    <button name="action_draft" string="Return to Draft" type="object" invisible="state != 'validated'" groups="account.group_account_manager"/>
-                    <button name="action_archive" string="Archive" type="object" invisible="state == 'archived'" groups="account.group_account_manager"/>
-                    <field name="state" widget="statusbar" statusbar_visible="draft,validated,archived"/>
+                    <button name="action_activate" string="Activate" type="object" class="btn-primary" invisible="state != 'validated'" groups="account.group_account_manager"/>
+                    <button name="action_draft" string="Return to Draft" type="object" invisible="state not in ('validated','active')" groups="account.group_account_manager"/>
+                    <button name="action_archive" string="Archive / Retire" type="object" invisible="state == 'archived'" groups="account.group_account_manager"/>
+                    <field name="state" widget="statusbar" statusbar_visible="draft,validated,active,archived"/>
                 </header>
                 <sheet>
                     <div class="oe_title"><h1><field name="name" placeholder="Policy name" readonly="state != 'draft'"/></h1></div>
@@ -50,8 +51,8 @@
                         <field name="message" nolabel="1" colspan="2"/>
                         <field name="estimate"/>
                     </group>
-                    <p class="text-muted">Validation does not enable custom numbering. Odoo assigns the final number at posting.</p>
-                    <group string="Last Update" invisible="not id"><field name="write_uid"/><field name="write_date"/></group>
+                    <p class="text-muted">Activate after validation. Retirement keeps coverage through the configured end date or today. Activate a successor for subsequent postings.</p>
+                    <group string="Last Update" invisible="not id"><field name="audit"/><field name="write_uid"/><field name="write_date"/></group>
                 </sheet>
             </form>
         </field>
@@ -84,3 +85,4 @@
     </record>
     <menuitem id="menu_policy" name="Invoice Sequence Policies" parent="account.menu_finance_configuration" action="policy_action" groups="account.group_account_manager" sequence="85"/>
 </odoo>
+

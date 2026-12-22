@@ -9,9 +9,10 @@
                        invisible="state != 'draft' or move_type not in ('out_invoice','out_refund','in_invoice','in_refund') or (not gt_policy_id and journal_id and date and gt_status == 'incomplete')">
                     <group><field name="gt_policy_id"/><field name="gt_branch"/><field name="gt_period"/></group>
                     <group><field name="gt_estimate"/><field name="gt_status" widget="badge"/><field name="gt_message"/></group>
-                    <p colspan="2" class="text-muted">Estimated next number. Final number is assigned when the invoice is posted. Standard Odoo numbering remains in effect.</p>
+                    <p colspan="2" class="text-muted">Estimated next number. Final number may change when another accounting document is posted.</p>
                 </group>
             </notebook>
         </field>
     </record>
 </odoo>
+

@@ -119,6 +119,9 @@ class InvoiceSequencePolicy(models.Model):
             )
         })
 
+    def _serialize_post(self):
+        self.env["gt.sequence.fence"]._touch([f"n/{self.company_id.id}/{self.branch_code or ''}/{self.prefix}"])
+
     def action_activate(self):
         self._serialize()
         self.env["account.move"].flush_model(["name", "sequence_prefix", "sequence_number", "date"])
@@ -329,3 +332,4 @@ class InvoiceSequencePolicy(models.Model):
             matched.extend(batch.filtered(lambda p: p.status in value).ids)
             last = batch[-1].id
         return [("id", "in", matched)]
+

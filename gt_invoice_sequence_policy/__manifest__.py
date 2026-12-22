@@ -1,10 +1,10 @@
 {
     "name": "Invoice Sequence Policy by Journal",
-    "summary": "Validate journal numbering policies and preview draft invoice references",
+    "summary": "Manage invoice and credit note numbering by journal and accounting period",
     "author": "Golok Technology",
     "support": "patelyash.gokul@gmail.com",
     "category": "Accounting",
-    "version": "20.0.1.0.0",
+    "version": "20.0.2.0.0",
     "license": "OPL-1",
     "price": 19.0,
     "currency": "USD",
@@ -17,3 +17,4 @@
     ],
     "installable": True,
 }
+
