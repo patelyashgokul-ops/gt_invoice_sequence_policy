@@ -7,9 +7,9 @@ from .common import PolicyCase
 @tagged("post_install", "-at_install")
 class TestSecurity(PolicyCase):
     def test_access(self):
-        manager = self.user("account.group_account_manager")
-        reader = self.user("account.group_account_invoice")
-        internal = self.user("base.group_user")
+        manager = self.policy_user("account.group_account_manager")
+        reader = self.policy_user("account.group_account_invoice")
+        internal = self.policy_user("base.group_user")
         self.Policy = self.Policy.with_user(manager)
         policy = self.policy()
         policy.action_validate()
@@ -41,7 +41,7 @@ class TestSecurity(PolicyCase):
             self.policy(journal_id=journal.id)
         first = self.policy()
         second = self.policy(company_id=journal.company_id.id, journal_id=journal.id)
-        reader = self.user("account.group_account_invoice")
+        reader = self.policy_user("account.group_account_invoice")
         visible = self.Policy.with_user(reader).with_context(allowed_company_ids=self.company.ids)
         self.assertEqual(visible.search([]).ids, first.ids)
         with self.assertRaises(AccessError):

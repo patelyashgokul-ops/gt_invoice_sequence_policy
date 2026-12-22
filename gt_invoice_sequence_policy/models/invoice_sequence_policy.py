@@ -96,8 +96,7 @@ class InvoiceSequencePolicy(models.Model):
         for policy in self:
             if policy.company_id not in self.env.companies:
                 raise AccessError(_("Select an authorized accounting company."))
-            if not policy.name.strip() or not all(re.fullmatch("[A-Z]{1,12}", part)
-                                                  for part in (policy.prefix, policy.branch_code or "A")):
+            if not (policy.name or "").strip() or not policy._valid_codes():
                 raise ValidationError(_("Enter a name and use 1–12 uppercase letters for each code."))
             if not 1 <= policy.padding <= 9 or not 1 <= policy.start_number <= 999999999:
                 raise ValidationError(_("Use padding from 1 to 9 and a positive start of at most nine digits."))
@@ -108,6 +107,10 @@ class InvoiceSequencePolicy(models.Model):
                 policy._format(policy.date_to, policy.start_number)
             if policy._overlap():
                 raise ValidationError(_("An overlapping policy uses this journal category or numbering namespace."))
+
+    def _valid_codes(self):
+        return bool(re.fullmatch("[A-Z]{1,12}", self.prefix or "") and
+                    (not self.branch_code or re.fullmatch("[A-Z]{1,12}", self.branch_code)))
 
     def _overlap(self):
         domain = [("company_id", "=", self.company_id.id), ("active", "=", True),
@@ -123,6 +126,8 @@ class InvoiceSequencePolicy(models.Model):
 
     def _format(self, day, number):
         self.ensure_one()
+        if not self._valid_codes() or not 1 <= self.padding <= 9:
+            raise ValidationError(_("Use uppercase letters for codes and padding from 1 to 9."))
         journal = self.journal_id
         company = self.company_id
         expected = "sale" if self.move_type.startswith("out_") else "purchase"
@@ -164,9 +169,7 @@ class InvoiceSequencePolicy(models.Model):
         self.check_access("read")
         if self.company_id not in self.env.companies:
             raise AccessError(_("Select the accounting company first."))
-        moves = self.env["account.move"]
-        moves.flush_model(["company_id", "journal_id", "move_type", "date", "name",
-                           "sequence_prefix", "sequence_number"])
+        # Use persisted history only. Flushing pending move computations can assign names.
         self.env.cr.execute("""
             SELECT max(sequence_number),
                    bool_or(journal_id <> %s OR move_type <> %s OR date NOT BETWEEN %s AND %s
@@ -186,7 +189,8 @@ class InvoiceSequencePolicy(models.Model):
     def _review(self, day):
         self.ensure_one()
         self.check_access("read")
-        if not day or not self.journal_id or not self.prefix or not self.move_type or not self.date_from:
+        if not all((day, self.company_id, self.journal_id, self.prefix, self.move_type,
+                    self.date_from, self.reset, self.padding, self.start_number)):
             return "incomplete", _("Supply the accounting date, journal and policy details."), False, False
         try:
             stem, period, first, last, name = self._format(day, self.start_number)
@@ -196,6 +200,12 @@ class InvoiceSequencePolicy(models.Model):
             if incompatible:
                 return "conflict", _("Incompatible numbering history or shared series. Review the journal and prefix."), period, False
             if high:
+                visible = self.env["account.move"].search([
+                    ("company_id", "=", self.company_id.id), ("journal_id", "=", self.journal_id.id),
+                    ("sequence_prefix", "=", stem), ("sequence_number", "=", high),
+                ], limit=1)
+                if not visible:
+                    return "conflict", _("Ask an accounting manager to review restricted numbering history."), period, False
                 if self.start_number != 1 and self.start_number != high + 1:
                     return "conflict", _("Use 1 for automatic continuation of the existing series."), period, False
                 name = self._format(day, high + 1)[-1]

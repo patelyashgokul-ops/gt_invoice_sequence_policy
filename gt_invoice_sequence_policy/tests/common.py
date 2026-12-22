@@ -17,7 +17,7 @@ class PolicyCase(AccountTestInvoicingCommon):
         cls.day = date(2026, 3, 1)
 
     @classmethod
-    def user(cls, group):
+    def policy_user(cls, group):
         return new_test_user(cls.env, login="gt159_" + group, groups=group,
                              company_id=cls.company.id, company_ids=[(6, 0, cls.company.ids)])
 
