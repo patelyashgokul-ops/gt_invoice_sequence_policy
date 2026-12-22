@@ -292,3 +292,32 @@ class TestManaged(PolicyCase):
         self.assertFalse(other.gt_applied_id)
 
 
+
+    def test_history_combined_write(self):
+        old = self.invoice(name="AHM/INV/2026/0009", post=True)
+        self.activate()
+        old.button_draft()
+        with self.assertRaisesRegex(UserError, "Preserve existing"):
+            old.write({"state": "posted", "name": "/", "date": date(2023, 1, 1)})
+        self.assertEqual(old.name, "AHM/INV/2026/0009")
+
+    def test_supplier_reference(self):
+        self.activate(move_type="in_invoice", journal_id=self.purchase.id, prefix="BILL")
+        bill = self.invoice("in_invoice", journal_id=self.purchase)
+        bill.ref = "Supplier-998"
+        before = (bill.currency_id, bill.invoice_payment_term_id, bill.amount_untaxed,
+                  bill.amount_total, bill.invoice_date, bill.date, bill.company_id, bill.journal_id)
+        bill.action_post()
+        self.assertEqual((bill.name, bill.ref), ("AHM/BILL/2026/0001", "Supplier-998"))
+        self.assertEqual(before, (bill.currency_id, bill.invoice_payment_term_id, bill.amount_untaxed,
+                                  bill.amount_total, bill.invoice_date, bill.date, bill.company_id, bill.journal_id))
+        self.assertTrue(bill.currency_id.is_zero(sum(bill.line_ids.mapped("balance"))))
+        self.assertIn("liability_payable", bill.line_ids.account_id.mapped("account_type"))
+
+    def test_external_access(self):
+        policy = self.activate()
+        for user in (self.env.ref("base.public_user"), self.policy_user("base.group_portal")):
+            restricted = policy.with_user(user)
+            for action in (lambda: restricted.read(["name"]), restricted.action_archive, restricted.unlink):
+                with self.assertRaises(AccessError):
+                    action()

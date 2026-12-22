@@ -200,7 +200,7 @@ class AccountMove(models.Model):
                     raise ValidationError(_("Preserve the invoice date of a managed reference."))
         retained = set()
         for move in self if identity or posting else ():
-            if identity and not posting and not move.gt_applied_id and move.name and move.name != "/" and move._gt_reserved(move.name):
+            if identity and not move.gt_applied_id and move.name and move.name != "/" and move._gt_reserved(move.name):
                 if any(move._fields[k].convert_to_write(move[k], move) != vals[k] for k in identity):
                     raise ValidationError(_("Preserve existing references in managed series."))
             if move.gt_applied_id:
@@ -229,3 +229,4 @@ class AccountMove(models.Model):
     def _gt_keep_reference(self):
         if any(m.gt_applied_id or m._gt_reserved(m.name) for m in self):
             raise ValidationError(_("Cancel managed documents to preserve their references."))
+

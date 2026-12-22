@@ -12,7 +12,7 @@
                 <field name="prefix"/>
                 <field name="reset"/>
                 <field name="status" widget="badge" decoration-danger="status in ('unsupported','conflict')" decoration-warning="status == 'warning'"/>
-                <field name="state" widget="badge" decoration-success="state == 'validated'"/>
+                <field name="state" widget="badge" decoration-success="state == 'active'"/>
             </list>
         </field>
     </record>
@@ -85,4 +85,5 @@
     </record>
     <menuitem id="menu_policy" name="Invoice Sequence Policies" parent="account.menu_finance_configuration" action="policy_action" groups="account.group_account_manager" sequence="85"/>
 </odoo>
+
 

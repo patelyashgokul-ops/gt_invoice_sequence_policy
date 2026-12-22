@@ -4,7 +4,7 @@
     "author": "Golok Technology",
     "support": "patelyash.gokul@gmail.com",
     "category": "Accounting",
-    "version": "20.0.2.0.0",
+    "version": "20.0.3.0.0",
     "license": "OPL-1",
     "price": 19.0,
     "currency": "USD",
@@ -15,6 +15,8 @@
         "views/account_journal_views.xml",
         "views/account_move_views.xml",
     ],
+    "application": False,
     "installable": True,
 }
+
 
