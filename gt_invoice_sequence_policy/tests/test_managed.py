@@ -159,3 +159,103 @@ class TestManaged(PolicyCase):
         self.assertEqual(sum(m.line_ids.mapped("balance")), 0)
         self._register_payment(m)
         self.assertEqual(m.amount_residual, 0)
+
+    def test_config(self):
+        p = self.policy(reset="fiscal")
+        p.action_validate()
+        self.sale.refund_sequence = False
+        with self.assertRaises(UserError):
+            p.action_activate()
+        self.sale.refund_sequence = True
+        p.action_activate()
+        p.action_draft()
+        p.action_validate()
+        p.action_activate()
+        for rec, vals in ((self.sale, {"refund_sequence": False}), (self.sale, {"sequence_override_regex": "^.*$"}),
+                          (self.company, {"fiscalyear_last_month": "3"})):
+            with self.assertRaises(UserError):
+                rec.write(vals)
+        with self.assertRaises(UserError):
+            self.policy(prefix="OTHER")
+        with self.assertRaises(UserError):
+            self.policy(journal_id=self.other_sale.id, reset="fiscal")
+
+    def test_companies(self):
+        other = self.setup_other_company()
+        j = other["default_journal_sale"]
+        c = j.company_id
+        c.write({"fiscalyear_last_month": "3", "fiscalyear_last_day": 31})
+        self.Policy = self.Policy.with_company(c)
+        self.activate()
+        self.activate(journal_id=j.id, company_id=c.id)
+        first = self.invoice(post=True)
+        second = first.with_company(c).copy({"company_id": c.id, "journal_id": j.id,
+                                             "invoice_date": self.day, "date": self.day,
+                                             "invoice_line_ids": [self._prepare_invoice_line(name="Service", price_unit=50,
+                                                 account_id=other["default_account_revenue"])]})
+        second.action_post()
+        self.assertEqual(first.name, "AHM/INV/2026/0001")
+        self.assertEqual(second.name, first.name)
+        for data, period in ((self.company_data, "2026"), (other, "25-26")):
+            journal = data["default_journal_purchase"]
+            company = journal.company_id
+            self.activate(company_id=company.id, journal_id=journal.id, move_type="in_invoice",
+                          prefix="BILL", reset="fiscal")
+            bill = self.env["account.move"].with_company(company).create({
+                "move_type": "in_invoice", "journal_id": journal.id, "partner_id": self.partner_a.id,
+                "invoice_date": self.day, "date": self.day,
+                "invoice_line_ids": [self._prepare_invoice_line(name="Service", price_unit=50,
+                                                                account_id=data["default_account_expense"])]})
+            bill.action_post()
+            self.assertEqual(bill.name, f"AHM/BILL/{period}/0001")
+
+    def test_secure(self):
+        self.sale.restrict_mode_hash_table = True
+        self.activate()
+        m = self.invoice()
+        m._post(soft=False)
+        self.assertTrue(m.inalterable_hash)
+        with self.assertRaises(UserError):
+            m.button_draft()
+        self.assertEqual(m.state, "posted")
+
+    def test_lock(self):
+        self.activate()
+        self.company.fiscalyear_lock_date = date(2024, 12, 31)
+        self.day = date(2024, 2, 29)
+        m = self.invoice()
+        m.action_post()
+        self.assertGreater(m.date, self.company.fiscalyear_lock_date)
+        self.assertEqual(m.name, f"AHM/INV/{m.date.year}/0001")
+        self.assertTrue(m._sequence_matches_date())
+
+    def test_conflict(self):
+        self.activate()
+        m = self.invoice()
+        # Simulate inconsistent migrated configuration unreachable via policy actions.
+        other = self.activate(journal_id=self.other_sale.id, branch_code="SRT")
+        self.env.cr.execute("UPDATE gt_invoice_sequence_policy SET journal_id=%s WHERE id=%s",
+                            (self.sale.id, other.id))
+        other.invalidate_recordset()
+        with self.assertRaisesRegex(UserError, "conflicting"):
+            m.action_post()
+        self.assertEqual(m.state, "draft")
+        self.assertFalse(m.gt_applied_id)
+
+    def test_tax_and_misc(self):
+        self.activate()
+        m = self.invoice()
+        m.invoice_line_ids.tax_ids = self.tax_sale_a
+        self.assertGreater(m.amount_tax, 0)
+        expected = m.amount_total, m.amount_tax
+        m.action_post()
+        self.assertEqual((m.amount_total, m.amount_tax), expected)
+        journal = self.company_data["default_journal_misc"]
+        entry = self.env["account.move"].create({
+            "journal_id": journal.id, "date": self.day,
+            "line_ids": [self._prepare_entry_line(self.company_data["default_account_revenue"], credit=50),
+                         self._prepare_entry_line(self.company_data["default_account_expense"], debit=50)],
+        })
+        entry.action_post()
+        self.assertTrue(entry.name.startswith(journal.code))
+        self.assertFalse(entry.gt_applied_id)
