@@ -140,7 +140,7 @@ class AccountMove(models.Model):
         policy._serialize_post()
         if policy._overlap():
             raise ValidationError(_("Resolve overlapping numbering policies before posting."))
-        status, message, _, candidate = policy._review(self.date)
+        status, message, _period, candidate = policy._review(self.date)
         if status not in ("ready", "warning"):
             raise ValidationError(message)
         if status == "warning":
