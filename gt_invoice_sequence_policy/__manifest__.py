@@ -10,8 +10,7 @@
     "currency": "USD",
     "depends": ["account"],
     "data": [
-        "security/invoice_sequence_security.xml",
-        "security/ir.model.access.csv",
+        "security/ir.access.csv",
         "views/invoice_sequence_policy_views.xml",
         "views/account_journal_views.xml",
         "views/account_move_views.xml",

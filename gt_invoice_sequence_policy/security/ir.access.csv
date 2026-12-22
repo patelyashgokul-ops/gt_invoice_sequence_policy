@@ -1,0 +1,4 @@
+id,name,model_id,group_id/id,operation,domain
+access_policy_reader,Invoice policy reader,gt.invoice.sequence.policy,account.group_account_invoice,r,
+access_policy_manager,Invoice policy manager,gt.invoice.sequence.policy,account.group_account_manager,cru,
+rule_policy_company,Invoice policies in selected companies,gt.invoice.sequence.policy,,crud,"[('company_id','in',company_ids)]"
