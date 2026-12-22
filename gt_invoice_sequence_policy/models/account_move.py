@@ -16,6 +16,7 @@ PREVIEW = {"compute": "_compute_gt_preview", "groups": "account.group_account_in
 class AccountMove(models.Model):
     _inherit = "account.move"
 
+    _gt_series_idx = models.Index("(company_id, sequence_prefix, sequence_number DESC) WHERE name NOT IN ('', '/')")
     gt_applied_id = fields.Many2one("gt.invoice.sequence.policy", readonly=True, copy=False,
                                     ondelete="restrict", index="btree_not_null", string="Applied Policy")
     gt_policy_id = fields.Many2one("gt.invoice.sequence.policy", string="Policy", **PREVIEW)
@@ -74,6 +75,11 @@ class AccountMove(models.Model):
             f"j/{m.journal_id.id}/{m.move_type}" for m in self if m.move_type in dict(DOCUMENTS)
         })
 
+    def _sequence_matches_date(self):
+        if self.company_id and self.company_id != self.env.company and self.move_type in dict(DOCUMENTS):
+            return super(AccountMove, self.with_company(self.company_id))._sequence_matches_date()
+        return super()._sequence_matches_date()
+
     def _gt_reserved(self, name):
         """Also protect native assignments and manual names from unrelated journals."""
         match = _NAMESPACE.fullmatch(name or "")
@@ -92,6 +98,23 @@ class AccountMove(models.Model):
             if (self.company_id.fiscalyear_last_month, self.company_id.fiscalyear_last_day) == ("12", 31):
                 resets.append("fiscal")
             domain.append(("reset", "in", resets))
+        if period and "-" not in period:
+            year = int(period)
+            if year == 0:
+                return False
+            domain.extend([("date_from", "<=", f"{year:04}-12-31"),
+                           "|", ("date_to", "=", False), ("date_to", ">=", f"{year:04}-01-01")])
+        elif period:
+            # Native two-digit ranges repeat every century.
+            start, end = map(int, period.split("-"))
+            if end != (start + 1) % 100:
+                return False
+            year = self.date.year - (self.date.year - start) % 100
+            if year < self.date.year - 50:
+                year += 100
+            bounds = self.company_id.compute_fiscalyear_dates(fields.Date.to_date(f"{year:04}-12-31"))
+            domain.extend([("date_from", "<=", bounds["date_to"]),
+                           "|", ("date_to", "=", False), ("date_to", ">=", bounds["date_from"])])
         return self.env["gt.invoice.sequence.policy"].sudo().with_context(active_test=False).search_count(
             domain, limit=1)
 
@@ -114,9 +137,16 @@ class AccountMove(models.Model):
         if self.state != "posted" or self.gt_applied_id:
             raise ValidationError(_("Only a first posting can allocate a managed reference."))
         policy._serialize_post()
+        if policy._overlap():
+            raise ValidationError(_("Resolve overlapping numbering policies before posting."))
         status, message, _, candidate = policy._review(self.date)
         if status not in ("ready", "warning"):
             raise ValidationError(message)
+        if status == "warning":
+            stem = candidate.rsplit("/", 1)[0] + "/"
+            previous = self.with_company(self.company_id)._get_last_sequence(relaxed=True, with_prefix=stem)
+            if not previous or int(previous[len(stem):]) + 1 != int(candidate[len(stem):]):
+                raise ValidationError(_("Native history differs from the managed series. Review the journal."))
         move = self.with_company(self.company_id).with_context(_gt_allocator=_ALLOCATING, _gt_candidate=candidate)
         super(AccountMove, move)._set_next_sequence()
         if self.name != candidate or not move._sequence_matches_date():
@@ -135,13 +165,13 @@ class AccountMove(models.Model):
             raise ValidationError(_("The applied policy is assigned by posting."))
         moves = super().create([dict(v, gt_applied_id=False) for v in vals_list])
         for move in moves:
-            if move.name and move.name != "/" or move.state == "posted":
+            if (move.name and move.name != "/") or move.state == "posted":
                 move._gt_check_manual()
         return moves
 
     def _gt_check_manual(self):
         self._gt_lock_streams()
-        if self.env["gt.invoice.sequence.policy"]._resolve(self) or self._gt_reserved(self.name):
+        if self._gt_reserved(self.name) or self.env["gt.invoice.sequence.policy"]._resolve(self):
             raise ValidationError(_("Clear the manual number and use standard posting for managed documents."))
 
     def write(self, vals):
@@ -153,11 +183,17 @@ class AccountMove(models.Model):
         posting = vals.get("state") == "posted"
         if posting:
             self._gt_lock_streams()
+        retained = set()
         for move in self if identity or posting else ():
+            if identity and not posting and move.name and move.name != "/" and move._gt_reserved(move.name):
+                if any(move._fields[k].convert_to_write(move[k], move) != vals[k] for k in identity):
+                    raise ValidationError(_("Preserve existing references in managed series."))
             if move.gt_applied_id:
                 if any(move._fields[k].convert_to_write(move[k], move) != vals[k] for k in identity):
                     raise ValidationError(_("Managed references and their accounting dates must be retained."))
             if posting:
+                if move.posted_before and move.name and move.name != "/":
+                    retained.add(move.id)
                 policy = self.env["gt.invoice.sequence.policy"]._resolve(move)
                 if policy and (self.env.context.get("_gt_posting") is not _POSTING
                                or (move.name and move.name != "/" and not move.gt_applied_id and not move.posted_before)):
@@ -167,7 +203,8 @@ class AccountMove(models.Model):
             if posting and move.move_type in dict(DOCUMENTS):
                 name = move.name  # force native computation before leaving the posting transition
                 policy = self.env["gt.invoice.sequence.policy"]._resolve(move)
-                if policy and (not name or name == "/" or (not move.gt_applied_id and not move.posted_before)):
+                if policy and (self.env.context.get("_gt_posting") is not _POSTING or not name or name == "/"
+                               or (move.gt_applied_id != policy and move.id not in retained)):
                     raise ValidationError(_("Managed posting did not produce a valid reference."))
             elif identity and move.name and move.name != "/" and not move.gt_applied_id:
                 move._gt_check_manual()
@@ -175,5 +212,5 @@ class AccountMove(models.Model):
 
     @api.ondelete(at_uninstall=False)
     def _gt_keep_reference(self):
-        if any(self.mapped("gt_applied_id")):
+        if any(m.gt_applied_id or m._gt_reserved(m.name) for m in self):
             raise ValidationError(_("Cancel managed documents to preserve their references."))

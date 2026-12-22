@@ -34,7 +34,7 @@ class SequenceFence(models.Model):
                 INSERT INTO gt_sequence_fence (key)
                 SELECT DISTINCT k FROM unnest(%s::text[]) AS k ORDER BY k
                 ON CONFLICT (key) DO UPDATE SET key = excluded.key
-            """, (list(keys),))
+            """, (list(keys),), log_exceptions=False)
 
 
 class InvoiceSequencePolicy(models.Model):
@@ -77,6 +77,7 @@ class InvoiceSequencePolicy(models.Model):
                 raise ValidationError(_("Create a draft policy first."))
             vals.update(state="draft", active=True, activated=False, audit=False)
         records = super().create(vals_list)
+        records._serialize()
         records._check_configuration()
         return records
 
@@ -85,7 +86,12 @@ class InvoiceSequencePolicy(models.Model):
         if {"state", "active", "activated", "audit"} & vals.keys() or any(p.state != "draft" for p in self):
             raise ValidationError(_("Only drafts can be edited. Use the policy actions to change state."))
         result = super().write(vals)
+        self._serialize()
         self._check_configuration()
+        for p in self:
+            super(InvoiceSequencePolicy, p).write({
+                "audit": f"{p.audit or ''}{fields.Datetime.now()} UTC / {self.env.uid} / {', '.join(sorted(vals))}\n",
+            })
         return result
 
     def _transition(self, allowed, target):
@@ -217,7 +223,19 @@ class InvoiceSequencePolicy(models.Model):
             resets = ["year", "fiscal"]
         namespace = [("branch_code", "=", self.branch_code or False), ("prefix", "=", self.prefix),
                      ("reset", "in", resets)]
-        return any(self.with_context(active_test=False).search(domain + conditions, limit=1) for conditions in (same_scope, namespace))
+        policies = self.with_context(active_test=False)
+        if policies.search_count(domain + same_scope, limit=1):
+            return True
+        # Distinct effective dates can still share the same actual numbering period.
+        if self.activated or self.state == "validated":
+            start = self._format(self.date_from, 1)[2]
+            end = self._format(self.date_to, 1)[3] if self.date_to else date.max
+            return policies.search_count(namespace + [
+                ("company_id", "=", self.company_id.id), ("activated", "=", True),
+                ("journal_id", "!=", self.journal_id.id), ("date_from", "<=", end),
+                "|", ("date_to", "=", False), ("date_to", ">=", start),
+            ], limit=1) or policies.search_count(domain + namespace, limit=1)
+        return policies.search_count(domain + namespace, limit=1)
 
     def _format(self, day, number):
         self.ensure_one()
@@ -272,18 +290,18 @@ class InvoiceSequencePolicy(models.Model):
             raise AccessError(_("Select the accounting company first."))
         # Use persisted history only. Flushing pending move computations can assign names.
         self.env.cr.execute("""
-            SELECT max(sequence_number),
+            SELECT max(sequence_number), count(*) <> count(DISTINCT name) OR
                    bool_or(journal_id <> %s OR move_type <> %s OR date NOT BETWEEN %s AND %s
                            OR sequence_prefix IS DISTINCT FROM %s OR sequence_number IS NULL
                            OR sequence_number < 1 OR name <> %s || lpad(sequence_number::text,
                                greatest(%s, length(sequence_number::text)), '0'))
               FROM account_move
              WHERE company_id = %s AND name IS NOT NULL AND name NOT IN ('', '/')
-               AND (sequence_prefix = %s OR name ~ %s OR
+               AND (sequence_prefix = %s OR
                     (journal_id = %s AND date BETWEEN %s AND %s
                      AND (move_type IN ('out_refund','in_refund')) = %s))
         """, (self.journal_id.id, self.move_type, first, last, stem, stem, self.padding,
-              self.company_id.id, stem, "^" + stem + "[0-9]+$", self.journal_id.id,
+              self.company_id.id, stem, self.journal_id.id,
               first, last, self.move_type.endswith("_refund")))
         return self.env.cr.fetchone()
 
@@ -295,7 +313,7 @@ class InvoiceSequencePolicy(models.Model):
             return "incomplete", _("Supply the accounting date, journal and policy details."), False, False
         try:
             stem, period, first, last, name = self._format(day, self.start_number)
-            if self._overlap():
+            if not self.activated and self._overlap():
                 return "conflict", _("Resolve overlapping policies first."), period, False
             high, incompatible = self._history(stem, first, last)
             if incompatible:
