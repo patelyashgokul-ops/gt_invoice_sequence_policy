@@ -36,7 +36,7 @@ From the project root, run the following with a fresh disposable database create
 $db = Get-Content .test/gt159/db.txt
 $odoo = @("odoo-20.0/odoo-bin", "-c", "odoo-20.0/odoo.conf", "-d", $db, "--max-cron-threads=0", "--stop-after-init", "--http-interface=127.0.0.1", "--http-port=25180")
 .venv/Scripts/python @odoo -i gt_invoice_sequence_policy
-.venv/Scripts/python @odoo --test-tags=/gt_invoice_sequence_policy,/account:TestSequenceMixin.test_journal_sequence,/account:TestSequenceMixin.test_sequence_staggered_year,/account:TestSequenceMixin.test_sequence_draft_change_date
+.venv/Scripts/python @odoo "--test-tags=/gt_invoice_sequence_policy:TestSecurity,/gt_invoice_sequence_policy:TestPreview,/gt_invoice_sequence_policy:TestPolicy,/gt_invoice_sequence_policy:TestPeriods,/gt_invoice_sequence_policy:TestConflicts,/account:TestSequenceMixin.test_journal_sequence,/account:TestSequenceMixin.test_sequence_staggered_year,/account:TestSequenceMixin.test_sequence_draft_change_date"
 ```
 
 The optional harness and evidence live outside the add-on in the development project's .test/gt159 directory. For a standalone checkout supply your own new database and adjust paths.
