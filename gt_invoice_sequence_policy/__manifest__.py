@@ -15,10 +15,8 @@
         "views/account_journal_views.xml",
         "views/account_move_views.xml",
     ],
-    "images": ["static/description/banner.png"],
+    "images": ["static/description/banner.gif"],
+    "live_test_url": "https://mail.google.com/mail/?view=cm&fs=1&to=patelyash.gokul%40gmail.com&su=Schedule%20Demo%20-%20Invoice%20Sequence%20Policy%20by%20Journal",
     "application": False,
     "installable": True,
 }
-
-
-
